@@ -161,21 +161,36 @@ def save_outputs(frames, masks, fps, output_dir, base_name, result_ext=".avi"):
 
     vis_path, writer = _open_writer(result_ext)
     if not writer.isOpened():
-        # Fallback for systems where mp4 codec is unavailable in OpenCV build.
         writer.release()
         vis_path, writer = _open_writer(".avi")
 
-    if not writer.isOpened():
-        raise RuntimeError("Cannot open video writer for output.")
+    use_cv2 = writer.isOpened()
 
     for i, (frame, mask) in enumerate(zip(frames, masks)):
         mask_path = os.path.join(masks_dir, "{:05d}.png".format(i))
         cv2.imwrite(mask_path, mask)
 
-        vis = create_visualization(frame, mask)
-        writer.write(vis)
+        if use_cv2:
+            vis = create_visualization(frame, mask)
+            writer.write(vis)
 
-    writer.release()
+    if use_cv2:
+        writer.release()
+
+    if result_ext == ".mp4" and (not use_cv2 or not vis_path.endswith(".mp4")):
+        # Ensure browser-friendly output when OpenCV lacks mp4 support.
+        vis_path = os.path.join(output_dir, base_name + "_result.mp4")
+        try:
+            writer = imageio.get_writer(vis_path, fps=fps, codec="libx264")
+            for frame, mask in zip(frames, masks):
+                vis = create_visualization(frame, mask)
+                writer.append_data(cv2.cvtColor(vis, cv2.COLOR_BGR2RGB))
+            writer.close()
+        except Exception as exc:
+            raise RuntimeError(
+                "Failed to write mp4 output. Install ffmpeg or enable mp4 codecs. Original error: {}".format(exc)
+            )
+
     if not os.path.exists(vis_path):
         raise RuntimeError("Result video was not created: {}".format(vis_path))
     return vis_path, masks_dir

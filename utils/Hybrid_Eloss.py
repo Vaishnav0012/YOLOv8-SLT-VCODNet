@@ -1,6 +1,23 @@
 import torch
 import torch.nn.functional as F
 
+def extract_boundaries(mask, kernel_size=5):
+    """Extract soft boundaries using morphological gradient."""
+    pad = kernel_size // 2
+    dilated = F.max_pool2d(mask, kernel_size=kernel_size, stride=1, padding=pad)
+    eroded = -F.max_pool2d(-mask, kernel_size=kernel_size, stride=1, padding=pad)
+    return dilated - eroded
+
+
+def boundary_dice_loss(pred, mask, kernel_size=5):
+    pred = torch.sigmoid(pred)
+    pred_b = extract_boundaries(pred, kernel_size=kernel_size)
+    mask_b = extract_boundaries(mask, kernel_size=kernel_size)
+    inter = (pred_b * mask_b).sum(dim=(2, 3))
+    union = (pred_b + mask_b).sum(dim=(2, 3))
+    dice = 1 - (2.0 * inter + 1.0) / (union + 1.0)
+    return dice.mean()
+
 
 def hybrid_e_loss(pred, mask):
     """
@@ -38,4 +55,5 @@ def hybrid_e_loss(pred, mask):
     union = ((pred + mask) * weit).sum(dim=(2, 3))
     wiou = 1.0 - (inter + 1 + 1e-8) / (union - inter + 1 + 1e-8)
 
-    return (wbce + eloss + wiou).mean()
+    b_loss = boundary_dice_loss(pred, mask)
+    return (wbce + eloss + wiou).mean() + b_loss

@@ -21,6 +21,56 @@ from utils.pyt_utils import load_model
 from utils.utils import clip_gradient, adjust_lr
 from tensorboardX import SummaryWriter
 
+def extract_boundaries(mask, kernel_size=5):
+    """Extract soft boundaries using morphological gradient."""
+    pad = kernel_size // 2
+    dilated = F.max_pool2d(mask, kernel_size=kernel_size, stride=1, padding=pad)
+    eroded = -F.max_pool2d(-mask, kernel_size=kernel_size, stride=1, padding=pad)
+    return dilated - eroded
+
+
+def boundary_dice_loss(pred, mask, kernel_size=5):
+    pred = torch.sigmoid(pred)
+    pred_b = extract_boundaries(pred, kernel_size=kernel_size)
+    mask_b = extract_boundaries(mask, kernel_size=kernel_size)
+    inter = (pred_b * mask_b).sum(dim=(2, 3))
+    union = (pred_b + mask_b).sum(dim=(2, 3))
+    dice = 1 - (2.0 * inter + 1.0) / (union + 1.0)
+    return dice.mean()
+
+
+def save_checkpoint(path, model, optimizer, scaler, epoch, best_mae, best_epoch, no_improve_epochs):
+    torch.save(
+        {
+            "epoch": epoch,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "scaler_state": scaler.state_dict() if scaler is not None else None,
+            "best_mae": best_mae,
+            "best_epoch": best_epoch,
+            "no_improve_epochs": no_improve_epochs,
+        },
+        path,
+    )
+
+
+def load_checkpoint(path, model, optimizer, scaler):
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    if isinstance(checkpoint, dict) and "model_state" in checkpoint:
+        model.load_state_dict(checkpoint["model_state"], strict=True)
+        if optimizer is not None and checkpoint.get("optimizer_state"):
+            optimizer.load_state_dict(checkpoint["optimizer_state"])
+        if scaler is not None and checkpoint.get("scaler_state"):
+            scaler.load_state_dict(checkpoint["scaler_state"])
+        return (
+            int(checkpoint.get("epoch", 0)),
+            float(checkpoint.get("best_mae", 1.0)),
+            int(checkpoint.get("best_epoch", 0)),
+            int(checkpoint.get("no_improve_epochs", 0)),
+        )
+    model = load_model(model=model, model_file=path, is_restore=True)
+    return 0, 1.0, 0, 0
+
 def structure_loss(pred, mask):
     """
     loss function (ref: F3Net-AAAI-2020)
@@ -33,7 +83,8 @@ def structure_loss(pred, mask):
     inter = ((pred * mask) * weit).sum(dim=(2, 3))
     union = ((pred + mask) * weit).sum(dim=(2, 3))
     wiou = 1 - (inter + 1) / (union - inter + 1)
-    return (wbce + wiou).mean()
+    b_loss = boundary_dice_loss(pred, mask)
+    return (wbce + wiou).mean() + b_loss
 
 
 def train(train_loader, model, optimizer, scaler, epoch, save_path, writer):
@@ -172,8 +223,8 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser()
     parser.add_argument('--epoch', type=int, default=200, help='epoch number')
-    parser.add_argument('--trainsplit', type=str, default='MoCA-Video-Train', help='train from checkpoints')
-    parser.add_argument('--testsplit', type=str, default='MoCA-Video-Test', help='validation split name')
+    parser.add_argument('--trainsplit', type=str, default='TrainDataset_per_sq', help='train from checkpoints')
+    parser.add_argument('--testsplit', type=str, default='TestDataset_per_sq', help='validation split name')
     parser.add_argument('--lr', type=float, default=1e-4, help='learning rate')
     parser.add_argument('--batchsize', type=int, default=36, help='training batch size')
     parser.add_argument('--trainsize', type=int, default=352, help='training dataset size')
@@ -181,6 +232,7 @@ if __name__ == '__main__':
     parser.add_argument('--test_fraction', type=float, default=1.0, help='fraction of validation/test data to use (0,1]')
     parser.add_argument('--amp', action='store_true', default=False, help='use mixed precision training')
     parser.add_argument('--patience', type=int, default=0, help='early stop after N epochs without MAE improvement (0 disables)')
+    parser.add_argument('--threads', type=int, default=0, help='dataloader worker count; use 0 on Windows for stability')
     parser.add_argument('--tb_image_interval', type=int, default=200, help='log TensorBoard images every N train steps (0 disables image logging)')
     parser.add_argument('--clip', type=float, default=0.5, help='gradient clipping margin')
     parser.add_argument('--decay_rate', type=float, default=0.1, help='decay rate of learning rate')
@@ -217,8 +269,7 @@ if __name__ == '__main__':
     # pdb.set_trace()
 
     if os.path.exists(opt.resume):
-        model = load_model(model=model, model_file=opt.resume, is_restore=True)
-        print('Loading state dict from: {0}'.format(opt.resume))
+        print('Loading checkpoint from: {0}'.format(opt.resume))
     else:
         print("Cannot find model file at {}".format(opt.resume))
 
@@ -250,9 +301,17 @@ if __name__ == '__main__':
     best_mae = 1
     best_epoch = 0
     no_improve_epochs = 0
+    start_epoch = 1
+
+    if os.path.exists(opt.resume):
+        start_epoch, best_mae, best_epoch, no_improve_epochs = load_checkpoint(
+            opt.resume, model, optimizer, scaler
+        )
+        if start_epoch < 1:
+            start_epoch = 1
 
     print("Start train...")
-    for epoch in range(1, opt.epoch):
+    for epoch in range(start_epoch, opt.epoch):
         cur_lr = adjust_lr(optimizer, opt.lr, epoch, opt.decay_rate, opt.decay_epoch)
         writer.add_scalar('learning_rate', cur_lr, global_step=epoch)
         if not opt.valonly:
@@ -267,3 +326,14 @@ if __name__ == '__main__':
         if opt.patience > 0 and no_improve_epochs >= opt.patience:
             print('Early stopping at epoch {} (no improvement for {} epochs).'.format(epoch, opt.patience))
             break
+
+        save_checkpoint(
+            os.path.join(save_path, 'Net_epoch_latest_ckpt.pth'),
+            model,
+            optimizer,
+            scaler,
+            epoch,
+            best_mae,
+            best_epoch,
+            no_improve_epochs,
+        )

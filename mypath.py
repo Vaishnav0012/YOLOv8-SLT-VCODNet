@@ -10,6 +10,7 @@ class Path(object):
             candidates = [
                 './dataset/MoCA-Mask/',
                 './dataset/MoCA-Mask-Pseudo/',
+                './Dataset/MoCA_Video/',
             ]
             for root in candidates:
                 if os.path.isdir(root):

@@ -22,6 +22,61 @@ from utils.adamw import AdamW
 from utils.Hybrid_Eloss import hybrid_e_loss
 from tensorboardX import SummaryWriter
 
+def extract_boundaries(mask, kernel_size=5):
+    """Extract soft boundaries using morphological gradient."""
+    pad = kernel_size // 2
+    dilated = F.max_pool2d(mask, kernel_size=kernel_size, stride=1, padding=pad)
+    eroded = -F.max_pool2d(-mask, kernel_size=kernel_size, stride=1, padding=pad)
+    return dilated - eroded
+
+
+def boundary_dice_loss(pred, mask, kernel_size=5):
+    pred = torch.sigmoid(pred)
+    pred_b = extract_boundaries(pred, kernel_size=kernel_size)
+    mask_b = extract_boundaries(mask, kernel_size=kernel_size)
+    inter = (pred_b * mask_b).sum(dim=(2, 3))
+    union = (pred_b + mask_b).sum(dim=(2, 3))
+    dice = 1 - (2.0 * inter + 1.0) / (union + 1.0)
+    return dice.mean()
+
+
+def save_checkpoint(path, model, optimizer, scheduler, epoch, best_mae, best_epoch, no_improve_epochs):
+    torch.save(
+        {
+            "epoch": epoch,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "scheduler_state": scheduler.state_dict() if scheduler is not None else None,
+            "best_mae": best_mae,
+            "best_epoch": best_epoch,
+            "no_improve_epochs": no_improve_epochs,
+        },
+        path,
+    )
+
+
+def load_checkpoint(path, model, optimizer, scheduler):
+    # In PyTorch 2.6+ the default `weights_only` arg changed; allow full checkpoint loading
+    try:
+        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    except TypeError:
+        # Older torch doesn't support weights_only keyword
+        checkpoint = torch.load(path, map_location="cpu")
+    if isinstance(checkpoint, dict) and "model_state" in checkpoint:
+        model.load_state_dict(checkpoint["model_state"], strict=True)
+        if optimizer is not None and checkpoint.get("optimizer_state"):
+            optimizer.load_state_dict(checkpoint["optimizer_state"])
+        if scheduler is not None and checkpoint.get("scheduler_state"):
+            scheduler.load_state_dict(checkpoint["scheduler_state"])
+        return (
+            int(checkpoint.get("epoch", 0)),
+            float(checkpoint.get("best_mae", 1.0)),
+            int(checkpoint.get("best_epoch", 0)),
+            int(checkpoint.get("no_improve_epochs", 0)),
+        )
+    model.load_state_dict(torch.load(path), strict=True)
+    return 0, 1.0, 0, 0
+
 
 def structure_loss(pred, mask):
     """
@@ -35,7 +90,8 @@ def structure_loss(pred, mask):
     inter = ((pred * mask) * weit).sum(dim=(2, 3))
     union = ((pred + mask) * weit).sum(dim=(2, 3))
     wiou = 1 - (inter + 1) / (union - inter + 1)
-    return (wbce + wiou).mean()
+    b_loss = boundary_dice_loss(pred, mask)
+    return (wbce + wiou).mean() + b_loss
 
 
 def train(train_loader, model, optimizer, scheduler, epoch, save_path, writer):
@@ -117,6 +173,7 @@ def val(test_loader, model, epoch, save_path, writer):
             gt /= (gt.max() + 1e-8)
             images = [x.cuda() for x in images]
 
+            res = preds[-1]
             res = F.upsample(res, size=gt.shape, mode='bilinear', align_corners=False)
             res = res.sigmoid().data.cpu().numpy().squeeze()
             res = (res - res.min()) / (res.max() - res.min() + 1e-8)
@@ -135,6 +192,7 @@ def val(test_loader, model, epoch, save_path, writer):
                 print('Save state_dict successfully! Best epoch:{}.'.format(epoch))
         logging.info(
             '[Val Info]:Epoch:{} MAE:{} bestEpoch:{} bestMAE:{}'.format(epoch, mae, best_epoch, best_mae))
+        return mae
 
 def freeze_network(model):
     for name, p in model.named_parameters():
@@ -156,6 +214,7 @@ if __name__ == '__main__':
     parser.add_argument('--beta', type=float, default=0.0005, help='weighting on KL')
     parser.add_argument('--decay_rate', type=float, default=0.1, help='decay rate of learning rate')
     parser.add_argument('--decay_epoch', type=int, default=50, help='every n epochs decay learning rate')
+    parser.add_argument('--patience', type=int, default=0, help='early stop after N epochs without MAE improvement (0 disables)')
 
     parser.add_argument('--resume', type=str, default=None, help='train from checkpoints')
     parser.add_argument('--short_pretrained', type=str, default=None, help='train from short_term_architure')
@@ -178,9 +237,8 @@ if __name__ == '__main__':
     model = Network(opt)
     model = torch.nn.DataParallel(model).cuda()
 
-    if opt.resume is not None:
-        model.load_state_dict(torch.load(opt.resume), strict=True)
-        print('Loading model from ', opt.resume)
+    if opt.resume:
+        print('Loading checkpoint from ', opt.resume)
 
 
     #freeze_network(model)
@@ -211,11 +269,42 @@ if __name__ == '__main__':
     writer = SummaryWriter(save_path + 'summary')
     best_mae = 1
     best_epoch = 0
+    no_improve_epochs = 0
+    start_epoch = 1
+
+    if opt.resume:
+        start_epoch, best_mae, best_epoch, no_improve_epochs = load_checkpoint(
+            opt.resume, model, optimizer, scheduler
+        )
+        if start_epoch < 1:
+            start_epoch = 1
 
     print("Start train...")
-    for epoch in range(1, opt.epoch):
+    for epoch in range(start_epoch, opt.epoch):
         #cur_lr = adjust_lr(optimizer, opt.lr, epoch, opt.decay_rate, opt.decay_epoch)
         writer.add_scalar('learning_rate', opt.lr, global_step=epoch)
         if not opt.valonly:
             train(train_loader, model, optimizer, scheduler, epoch, save_path, writer)
-        #val(val_loader, model, epoch, save_path, writer)
+        val_mae = None
+        if val_loader is not None:
+            val_mae = val(val_loader, model, epoch, save_path, writer)
+        if val_mae is not None:
+            if val_mae < best_mae:
+                best_mae = val_mae
+                best_epoch = epoch
+                no_improve_epochs = 0
+            else:
+                no_improve_epochs += 1
+            if opt.patience > 0 and no_improve_epochs >= opt.patience:
+                print('Early stopping at epoch {} (no improvement for {} epochs).'.format(epoch, opt.patience))
+                break
+        save_checkpoint(
+            os.path.join(save_path, 'Net_epoch_latest_ckpt.pth'),
+            model,
+            optimizer,
+            scheduler,
+            epoch,
+            best_mae,
+            best_epoch,
+            no_improve_epochs,
+        )

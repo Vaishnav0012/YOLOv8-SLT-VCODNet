@@ -9,11 +9,12 @@ def video_dataloader(args):
     train_fraction = getattr(args, 'train_fraction', 1.0)
     test_fraction = getattr(args, 'test_fraction', 1.0)
     train_seed = getattr(args, 'seed', 2021)
+    num_workers = getattr(args, 'threads', 8)
     train_loader = get_loader(dataset=args.dataset,
                               batchsize=args.batchsize,
                               trainsize=args.trainsize,
                               train_split=args.trainsplit,
-                              num_workers=8,
+                              num_workers=num_workers,
                               train_fraction=train_fraction,
                               train_seed=train_seed)
     val_loader = test_dataset(dataset=args.dataset,

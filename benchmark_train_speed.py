@@ -12,11 +12,12 @@ def run_benchmark(batch_size, warmup_steps=1, measure_steps=5):
     args = SimpleNamespace(
         dataset="MoCA",
         batchsize=batch_size,
-        trainsize=352,
-        trainsplit="MoCA-Video-Train",
+        trainsize=288,
+        trainsplit="TrainDataset_per_sq",
         testsplit="MoCA-Video-Test",
-        pretrained_cod10k=None,
+        pretrained_cod10k="snapshot/snapshot/Net_epoch_best_cod10k.pth",
         pvtv2_pretrained=False,
+        amp=True,
     )
 
     train_loader = get_loader(

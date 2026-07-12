@@ -1,0 +1,26 @@
+{
+  "file": "events.out.tfevents.1783169095.VaishnavAsus",
+  "tags": {
+    "learning_rate": {
+      "count": 20,
+      "first_step": 1,
+      "first_value": 9.999999974752427e-07,
+      "last_step": 20,
+      "last_value": 9.999999974752427e-07
+    },
+    "Loss-epoch": {
+      "count": 19,
+      "first_step": 1,
+      "first_value": 22.058040618896484,
+      "last_step": 19,
+      "last_value": 10.57596206665039
+    },
+    "MAE": {
+      "count": 19,
+      "first_step": 1,
+      "first_value": 0.03876056149601936,
+      "last_step": 19,
+      "last_value": 0.030528057366609573
+    }
+  }
+}

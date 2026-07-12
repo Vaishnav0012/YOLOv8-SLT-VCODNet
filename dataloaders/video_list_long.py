@@ -45,11 +45,10 @@ class VideoFinetuneDataset(data.Dataset):
             root = Path.db_root_dir('MoCA')
             img_format = '*.jpg' #jpg
 
-        # data_root = osp.join(root, 'TrainDataset_per_sq_pvtv2_1e-5_wo_pseudo_epoch_42')
-        data_root = osp.join(root, 'MoCA-Video-Train') #MoCA-Video-Train
+        data_root = osp.join(root, 'TrainDataset_per_sq')
 
         for scene in os.listdir(osp.join(data_root)):
-            images  = sorted(glob(osp.join(data_root, scene, 'Pred', '*.png')))
+            images  = sorted(glob(osp.join(data_root, scene, 'Imgs', '*.jpg')))
             gt_list = sorted(glob(osp.join(data_root, scene, 'GT', '*.png')))
 
             frames_to_end = self.fsampling_rate * (self.input_length - 1)
@@ -74,12 +73,8 @@ class VideoFinetuneDataset(data.Dataset):
         index = index % len(self.image_list)
 
         for i in range(len(self.image_list[index])):
-            rgb_name = self.image_list[index][i].replace('Pred','Frame')
-            rgb_name = rgb_name.replace('.png','.jpg')
-            # rgb_name = self.image_list[index][i].replace('Pred','Imgs')
-            # rgb_name = rgb_name.replace('.png','.jpg')
-            imgs += [self.rgb_loader(rgb_name)]
-            preds+= [self.binary_loader(self.image_list[index][i])]
+            imgs += [self.rgb_loader(self.image_list[index][i])]
+            preds+= [self.binary_loader(self.gt_list[index][i])]
             gts  += [self.binary_loader(self.gt_list[index][i])]
             names += [osp.basename(self.image_list[index][i])]
 
@@ -134,7 +129,7 @@ def get_loader(dataset, batchsize, trainsize, input_length, fsampling_rate,
 
 
 class test_dataset:
-    def __init__(self, dataset='MoCA', split='MoCA-Video-Test',
+    def __init__(self, dataset='MoCA', split='TestDataset_per_sq',
                 input_length=10, fsampling_rate=1):
         self.input_length = input_length
         self.fsampling_rate = fsampling_rate
@@ -151,7 +146,7 @@ class test_dataset:
         data_root = osp.join(root, split)
 
         for scene in os.listdir(osp.join(data_root)):
-            images  = sorted(glob(osp.join(data_root, scene, 'Pred', '*.png')))
+            images  = sorted(glob(osp.join(data_root, scene, 'Imgs', '*.jpg')))
 
             clip_size = self.input_length
             skip_size = self.input_length
@@ -186,10 +181,7 @@ class test_dataset:
         LABEL = None
         # forward
         for i in range(len(self.image_list[self.index])):
-            # rgb_name = self.image_list[self.index][i].replace('Pred','Frame')
-            rgb_name = self.image_list[self.index][i].replace('Pred','Imgs')
-            rgb_name = rgb_name.replace('.png','.jpg')
-            imgs += [self.rgb_loader(rgb_name)]
+            imgs += [self.rgb_loader(self.image_list[self.index][i])]
             shts += [self.binary_loader(self.image_list[self.index][i])]
             names += [osp.basename(self.image_list[self.index][i])]
 

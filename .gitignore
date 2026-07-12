@@ -165,3 +165,23 @@ dmypy.json
 
 # Cython debug symbols
 cython_debug/
+
+# Railway deployment
+.railway/
+*.railway.toml
+
+# Node modules (for Railway CLI)
+node_modules/
+
+# Docker
+.docker/
+
+# OS generated files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Logs
+*.log
+logs/

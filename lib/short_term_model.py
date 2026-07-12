@@ -72,13 +72,11 @@ class VideoModel(nn.Module):
         pretrained_dict = torch.load(pretrained)
         model_dict = self.state_dict()
         print("Load pretrained cod10k parameters from {}".format(pretrained))
-        for k, v in pretrained_dict.items():
-            if (k in model_dict):
-                print("load:%s"%k)
-            else:
-                print("jump over:%s"%k)
+        matched = sum(1 for k in pretrained_dict if k in model_dict)
+        skipped = len(pretrained_dict) - matched
+        print("Backbone weights: matched={}, skipped={}".format(matched, skipped))
 
-        pretrained_dict = {k: v for k, v in pretrained_dict.items() if (k in model_dict)}
+        pretrained_dict = {k: v for k, v in pretrained_dict.items() if k in model_dict}
         model_dict.update(pretrained_dict)
         self.load_state_dict(model_dict)
 
